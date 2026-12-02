@@ -866,6 +866,7 @@ function createSearch() {
 
   input.id = "author-search";
   input.type = "search";
+  input.style.setProperty("font-family", "var(--rounded)", "important");
   input.placeholder = "作者名で検索";
 
   input.setAttribute(
