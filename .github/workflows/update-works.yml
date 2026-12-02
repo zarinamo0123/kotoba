@@ -125,7 +125,7 @@ jobs:
               if response.status_code in (401, 403, 429) or response.status_code >= 500:
                   raise StopRun(f"HTTP {response.status_code}: 今回の取得を停止します")
               if 300 <= response.status_code < 400:
-                  raise StopRun("リダイレクトを検出したため取得を停止します")
+raise StopRun(f"リダイレクト: HTTP {response.status_code} → {response.headers.get('Location')}")
               response.raise_for_status()
               return response
 
