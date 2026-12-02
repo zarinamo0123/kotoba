@@ -183,7 +183,7 @@ jobs:
           )
 
           magazine_url = "https://note.com/zarinamo/m/m546e739befa5"
-          magazine_rss_url = magazine_url + "/rss/"
+          magazine_rss_url = magazine_url + "/rss"
 
           def discover_magazine_rss(url):
               response = fetch_note(url)
