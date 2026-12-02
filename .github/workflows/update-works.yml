@@ -325,6 +325,23 @@ jobs:
 
           print(f"未登録候補: {len(pending)}作品")
 
+          # 企画名は表示用タイトルに残し、照合時だけ末尾の付記を除く。
+          game_name = "ことば乗っ取りゲーム"
+          game_suffix = re.compile(
+              r"\s*(?:[|｜:：]\s*[#＃]?\s*" + re.escape(game_name) +
+              r"|[#＃]\s*" + re.escape(game_name) +
+              r"|【\s*" + re.escape(game_name) + r"\s*】"
+              r"|（\s*" + re.escape(game_name) + r"\s*）"
+              r"|\(\s*" + re.escape(game_name) + r"\s*\)"
+              r"|\[\s*" + re.escape(game_name) + r"\s*\]"
+              r"|\s+" + re.escape(game_name) + r")\s*$"
+          )
+
+          def title_for_matching(title):
+              cleaned = game_suffix.sub("", title).strip()
+              # タイトル全体が企画名だけの場合など、空文字で照合しない。
+              return cleaned or title.strip()
+
           added = []
           reasons = {}
           budget_reached = False
@@ -345,6 +362,10 @@ jobs:
                           reasons[article_id] = "記事情報不足"
                           continue
 
+                      match_title = title_for_matching(page["title"])
+                      if match_title != page["title"]:
+                          print(f"照合用タイトル: {match_title}")
+
                       candidates = sorted(
                           candidate
                           for candidate in page["candidates"]
@@ -364,7 +385,7 @@ jobs:
                           candidate_page = read_article(candidate_url)
                           if not candidate_page["body"]:
                               raise RuntimeError(f"候補本文取得失敗: {candidate_url}")
-                          matched = page["title"] in candidate_page["body"]
+                          matched = bool(match_title) and match_title in candidate_page["body"]
                           print(f"照合: {candidate_page['title']} / 一致: {matched}")
                           if matched:
                               matches.append(candidate)
