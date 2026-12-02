@@ -43,6 +43,7 @@ jobs:
           import time
           import os
           import requests
+          import xml.etree.ElementTree as ET
           from bs4 import BeautifulSoup
           from urllib.parse import quote, urljoin, urlsplit
           from protego import Protego
@@ -181,15 +182,47 @@ jobs:
               + "?f=new"
           )
 
-          magazine_url = (
-              "https://note.com/zarinamo/m/m546e739befa5"
-          )
+          magazine_url = "https://note.com/zarinamo/m/m546e739befa5"
+          magazine_rss_url = magazine_url + "/rss/"
+
+          def discover_magazine_rss(url):
+              response = fetch_note(url)
+              if len(response.content) > 5_000_000:
+                  raise StopRun("RSSが大きすぎるため停止します")
+              if re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", response.content, re.I):
+                  raise StopRun("RSSにDTD宣言があるため停止します")
+              try:
+                  root = ET.fromstring(response.content)
+              except ET.ParseError as error:
+                  raise StopRun(f"RSSの解析失敗: {error}") from error
+              channel = root.find("channel")
+              if root.tag != "rss" or channel is None:
+                  raise StopRun("マガジンRSSの形式が不正です")
+              if (channel.findtext("link") or "").strip().rstrip("/") != magazine_url:
+                  raise StopRun("対象マガジンとRSSが一致しません")
+              found = {}
+              # 記事本文・紹介文・埋め込みリンクではなく、各itemのlinkだけを使う。
+              for item in channel.findall("item"):
+                  link = (item.findtext("link") or "").strip().rstrip("/")
+                  match = pattern.fullmatch(link)
+                  if not match:
+                      raise StopRun("RSS内の記事URLが不正です")
+                  user, article_id = match.groups()
+                  if article_id in found:
+                      raise StopRun("RSS内の記事IDが重複しています")
+                  found[article_id] = f"https://note.com/{user}/n/{article_id}"
+              return found
 
           hashtag = discover(hashtag_url)
-          magazine = discover(magazine_url)
+          magazine = discover_magazine_rss(magazine_rss_url)
 
           print(f"ハッシュタグ: {len(hashtag)}作品")
-          print(f"専用マガジン: {len(magazine)}作品")
+          print(f"専用マガジン（RSS）: {len(magazine)}作品")
+          if len(magazine) >= 25:
+              print("注意: RSSには配信上限があります。マガジン総数とは限りません。")
+          missing = set(registered) - set(magazine) - excluded
+          if missing:
+              print(f"RSSにない登録済み作品: {len(missing)}作品（自動削除しません）")
 
           if not magazine:
               raise RuntimeError(
@@ -286,7 +319,7 @@ jobs:
 
           pending = {
               key: url
-              for key, url in magazine.items()
+              for key, url in reversed(list(magazine.items()))
               if key not in registered and key not in excluded
           }
 
