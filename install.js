@@ -10,8 +10,8 @@
   if (!apple && !android) return;
   const $ = id => document.getElementById(id);
   const icons = {
-    safari: '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#168eea" stroke="#fff" stroke-width="2"/><circle cx="24" cy="24" r="16" fill="none" stroke="#fff" stroke-dasharray="1 3" stroke-width="2"/><path d="M33 13 27 27 15 35 21 21Z" fill="white"/><path d="M33 13 27 27 21 21Z" fill="#e94c4c"/></svg>',
-    chrome: '<svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" fill="#e94235"/><path d="M5 15 A21 21 0 0 0 24 45 L34 27 17 27Z" fill="#34a853"/><path d="M24 45 A21 21 0 0 0 44 16 L24 16 34 27Z" fill="#fbbc05"/><circle cx="24" cy="24" r="10" fill="#4285f4" stroke="white" stroke-width="2"/></svg>',
+    safari: '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="5"/><path d="M6 17h36M12 12.5h1M17 12.5h1M22 12.5h1"/><circle cx="24" cy="28" r="7"/><path d="M17 28h14M24 21c-3.5 4-3.5 10 0 14M24 21c3.5 4 3.5 10 0 14"/></svg>',
+    chrome: '<svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="5"/><path d="M6 17h36M12 12.5h1M17 12.5h1M22 12.5h1"/><circle cx="24" cy="28" r="7"/><path d="M17 28h14M24 21c-3.5 4-3.5 10 0 14M24 21c3.5 4 3.5 10 0 14"/></svg>',
     share: '<svg viewBox="0 0 24 24" fill="none" stroke="#007aff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 8H5v13h14V8h-3M12 15V2M8 6l4-4 4 4"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 7v10M7 12h10"/></svg>',
     dots: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>',
