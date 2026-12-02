@@ -1,5 +1,4 @@
-
-const CACHE_NAME = "kotoba-v3";
+const CACHE_NAME = "kotoba-v4";
 const CACHE_PREFIX = "kotoba-";
 const BASE = new URL(self.registration.scope);
 
