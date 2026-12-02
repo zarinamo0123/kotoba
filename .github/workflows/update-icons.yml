@@ -1,8 +1,12 @@
-
 name: Update profile icons
 
 on:
   workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Actually update profile icons'
+        type: boolean
+        default: false
   schedule:
     - cron: '15 * * * *'
 
@@ -16,6 +20,7 @@ concurrency:
 jobs:
   update-icons:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
       - name: Checkout repository
@@ -27,31 +32,48 @@ jobs:
           python-version: '3.12'
 
       - name: Install libraries
-        run: pip install requests beautifulsoup4
+        run: pip install requests protego==0.6.2
 
       - name: Update profile icons
+        env:
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
         run: |
           python <<'PY'
           import json
-          import time
+          import os
           import re
-          import html
+          import time
           import requests
-          from bs4 import BeautifulSoup
-          from urllib.parse import urlparse
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from protego import Protego
 
-          path = "works.json"
+          apply = os.environ.get("APPLY") == "true"
+          path = Path("works.json")
+          works = json.loads(path.read_text(encoding="utf-8"))
+          if not isinstance(works, list) or not all(isinstance(w, dict) for w in works):
+              raise ValueError("works.json の形式が不正です")
 
-          with open(path, encoding="utf-8") as f:
-              works = json.load(f)
+          profile_pattern = re.compile(r"https://note\.com/([A-Za-z0-9_-]+)")
+          article_pattern = re.compile(r"https://note\.com/([A-Za-z0-9_-]+)/n/(n[0-9a-f]+)")
 
-          cache = {}
+          def profile_key(url):
+              if not isinstance(url, str):
+                  return ""
+              match = profile_pattern.fullmatch(url.strip().rstrip("/"))
+              return match.group(1) if match else ""
 
-          for work in works:
-              profile = work.get("profile", "")
-              icon = work.get("icon", "")
-              if profile and icon:
-                  cache[profile] = icon
+          # 画像の掲載を希望しない作者のプロフィールURL。未作成時は空とする。
+          excluded_path = Path("excluded-icons.json")
+          excluded_urls = json.loads(excluded_path.read_text(encoding="utf-8")) if excluded_path.exists() else []
+          if not isinstance(excluded_urls, list) or any(not profile_key(u) for u in excluded_urls):
+              raise ValueError("excluded-icons.json はnoteプロフィールURLの配列にしてください")
+          excluded = {profile_key(u) for u in excluded_urls}
+          print(f"画像掲載対象外: {len(excluded)}作者")
+
+          magazine_url = "https://note.com/zarinamo/m/m546e739befa5"
+          magazine_rss_url = magazine_url + "/rss"
 
           session = requests.Session()
           session.headers.update({
@@ -59,153 +81,167 @@ jobs:
               "Accept-Language": "ja,en;q=0.9"
           })
 
-          def normalize(url):
-              if not isinstance(url, str):
-                  return ""
+          # noteへの通信を一か所に集約し、上限・間隔・robots.txtを守る。
+          MAX_REQUESTS = 2
+          USER_AGENT = "KotobaGenealogy/1.0"
+          ROBOTS_URL = "https://note.com/robots.txt"
+          request_count = 0
+          last_request = None
+          min_interval = 3.0
+          robots = None
 
-              url = html.unescape(url)
-              url = url.replace("\\/", "/")
-              url = url.replace("\\u002F", "/")
-              url = url.replace("\\u0026", "&")
-              url = url.replace("\\u003D", "=")
+          class StopRun(RuntimeError):
+              pass
 
-              return url.strip()
+          class BudgetReached(RuntimeError):
+              pass
+
+          def fetch_note(url, *, check_robots=True):
+              global request_count, last_request
+              parsed = urlsplit(url)
+              if parsed.scheme != "https" or parsed.netloc != "note.com":
+                  raise StopRun("note.com以外への通信を停止します")
+              if check_robots and (robots is None or not robots.can_fetch(url, USER_AGENT)):
+                  raise StopRun(f"robots.txtにより取得を停止: {url}")
+              if request_count >= MAX_REQUESTS:
+                  raise BudgetReached("通信上限に達したため残りは次回へ")
+              if last_request is not None:
+                  time.sleep(max(0, min_interval - (time.monotonic() - last_request)))
+              request_count += 1
+              print(f"note通信: {request_count}/{MAX_REQUESTS}")
+              try:
+                  response = session.get(url, timeout=30, allow_redirects=False)
+              except requests.RequestException as error:
+                  raise StopRun(f"通信エラーのため停止: {error}") from error
+              finally:
+                  last_request = time.monotonic()
+              if response.status_code in (401, 403, 429) or response.status_code >= 500:
+                  raise StopRun(f"HTTP {response.status_code}: 今回の取得を停止します")
+              if 300 <= response.status_code < 400:
+                  raise StopRun(f"リダイレクト: HTTP {response.status_code} → {response.headers.get('Location')}")
+              response.raise_for_status()
+              return response
+
+          # 確認に失敗したときは、記事の取得を行わない。
+          robots_response = fetch_note(ROBOTS_URL, check_robots=False)
+          if robots_response.status_code != 200 or not re.search(r"(?im)^\s*User-agent\s*:", robots_response.text):
+              raise StopRun("robots.txtを確認できないため停止します")
+          robots = Protego.parse(robots_response.text)
+          min_interval = max(min_interval, robots.crawl_delay(USER_AGENT) or 0)
+          rate = robots.request_rate(USER_AGENT)
+          if rate:
+              if rate.requests <= 0 or rate.seconds <= 0:
+                  raise StopRun("robots.txtの通信頻度を確認できないため停止します")
+              min_interval = max(min_interval, rate.seconds / rate.requests)
+          if robots.visit_time(USER_AGENT):
+              raise StopRun("robots.txtに時間帯指定があるため手動確認が必要です")
+          # 長い待機指定がある場合は、無理に取得しない。
+          if min_interval > 60:
+              raise StopRun("指定された通信間隔が長いため手動確認が必要です")
 
           def valid_icon(url):
-              url = normalize(url)
-              parsed = urlparse(url)
-
-              return (
-                  parsed.scheme == "https"
-                  and parsed.hostname == "assets.st-note.com"
-                  and "/profile_" in parsed.path
-              )
-
-          def get_icon(profile):
-              parsed = urlparse(profile)
-
-              if (
-                  parsed.scheme != "https"
-                  or parsed.hostname != "note.com"
-              ):
+              if not isinstance(url, str):
                   return ""
-
+              url = url.strip()
+              if len(url) > 2048 or any(c.isspace() for c in url):
+                  return ""
               try:
-                  response = session.get(
-                      profile, timeout=20
-                  )
-                  response.raise_for_status()
-
-                  soup = BeautifulSoup(
-                      response.text, "html.parser"
-                  )
-
-                  print(f"確認中: {profile}")
-                  print(f"HTTP: {response.status_code}")
-
-                  # 方法1: メタ情報
-                  for tag in soup.find_all("meta"):
-                      key = tag.get("property") or tag.get("name")
-
-                      if key in ("og:image", "twitter:image"):
-                          url = normalize(tag.get("content", ""))
-
-                          if valid_icon(url):
-                              print("メタ情報から取得")
-                              return url
-
-                  # 方法2: HTML内の画像
-                  candidates = set()
-
-                  for img in soup.find_all("img"):
-                      for attr in ("src", "data-src"):
-                          url = normalize(img.get(attr, ""))
-
-                          if valid_icon(url):
-                              candidates.add(url.split("?")[0])
-
-                  if len(candidates) == 1:
-                      print("HTML画像から取得")
-                      return next(iter(candidates))
-
-                  # 方法3: ページ内の埋め込みデータ
-                  source = normalize(response.text)
-
-                  pattern = (
-                      r'https://assets\.st-note\.com/'
-                      r'[^\s"<>\\]+?/profile_'
-                      r'[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)'
-                  )
-
-                  matches = {
-                      url for url in re.findall(
-                          pattern, source, re.IGNORECASE
-                      )
-                      if valid_icon(url)
-                  }
-
-                  candidates.update(matches)
-
-                  if len(candidates) == 1:
-                      print("埋め込みデータから取得")
-                      return next(iter(candidates))
-
-                  if len(candidates) > 1:
-                      print("画像候補が複数あるため保留")
-                  else:
-                      print("プロフィール画像が見つかりません")
-
-              except requests.RequestException as e:
-                  print(f"アクセス失敗: {e}")
-
+                  parsed = urlsplit(url)
+              except ValueError:
+                  return ""
+              if (parsed.scheme == "https" and parsed.netloc == "assets.st-note.com"
+                      and re.fullmatch(r"/production/uploads/images/[0-9]+/profile_[A-Za-z0-9_.-]+\.(?:jpg|jpeg|png|webp)", parsed.path, re.I)
+                      and not parsed.fragment):
+                  return url
               return ""
 
-          changed = False
+          def read_rss(content):
+              if len(content) > 5_000_000 or re.search(br"<!\s*(?:DOCTYPE|ENTITY)\b", content, re.I):
+                  raise StopRun("RSSのサイズまたは形式が不正です")
+              root = ET.fromstring(content)
+              channel = root.find("channel")
+              if root.tag != "rss" or channel is None or (channel.findtext("link") or "").strip().rstrip("/") != magazine_url:
+                  raise StopRun("対象マガジンとRSSが一致しません")
+              result = {}
+              for item in channel.findall("item"):
+                  link = (item.findtext("link") or "").strip().rstrip("/")
+                  match = article_pattern.fullmatch(link)
+                  if not match or match.group(2) in result:
+                      raise StopRun("RSS内の記事URLが不正または重複しています")
+                  result[match.group(2)] = (match.group(1), valid_icon(item.findtext("{https://note.com}creatorImage")))
+              if not result:
+                  raise StopRun("RSSから作品を取得できませんでした")
+              return result
 
+          rss = read_rss(fetch_note(magazine_rss_url).content)
+          print(f"専用マガジン（RSS）: {len(rss)}作品")
+          if len(rss) >= 25:
+              print("注意: RSSの配信上限により古い作品は含まれない場合があります")
+
+          # 登録済みかつ記事URLとプロフィールが一致する作者のみを画像取得対象にする。
+          # 同一作者の画像候補が異なる場合は安全のため補完しない。
+          rss_icons = {}
+          existing_icons = {}
           for work in works:
+              key = profile_key(work.get("profile"))
+              if not key or key in excluded:
+                  continue
+              article = article_pattern.fullmatch(str(work.get("url", "")).rstrip("/"))
+              if not article or article.group(1) != key:
+                  continue
+              entry = rss.get(article.group(2))
+              if entry and entry[0] == key and entry[1]:
+                  rss_icons.setdefault(key, {})[urlsplit(entry[1]).path] = entry[1]
+              old = valid_icon(work.get("icon"))
+              if old:
+                  existing_icons.setdefault(key, {})[urlsplit(old).path] = old
+
+          added = removed = pending = 0
+          for work in works:
+              key = profile_key(work.get("profile"))
+              if not key:
+                  continue
+              if key in excluded:
+                  if work.get("icon"):
+                      work["icon"] = ""
+                      removed += 1
+                      print(f"画像非表示: {work.get('author', key)}")
+                  continue
               if work.get("icon"):
                   continue
-
-              profile = work.get("profile", "")
-
-              if not profile:
+              article = article_pattern.fullmatch(str(work.get("url", "")).rstrip("/"))
+              if not article or article.group(1) != key:
+                  pending += 1
                   continue
-
-              if profile not in cache:
-                  cache[profile] = get_icon(profile)
-                  time.sleep(2)
-
-              icon = cache[profile]
-
-              if icon:
-                  work["icon"] = icon
-                  changed = True
-                  print(f"取得成功: {work['author']}")
+              candidates = rss_icons.get(key) or existing_icons.get(key) or {}
+              if len(candidates) == 1:
+                  work["icon"] = next(iter(candidates.values()))
+                  added += 1
+                  print(f"画像補完候補: {work.get('author', key)} / {work.get('title', '')}")
               else:
-                  print(f"未取得: {work['author']}")
+                  pending += 1
+                  print(f"画像保留: {work.get('author', key)}")
 
-          if changed:
-              with open(path, "w", encoding="utf-8") as f:
-                  json.dump(
-                      works,
-                      f,
-                      ensure_ascii=False,
-                      indent=2
-                  )
-                  f.write("\n")
-
-          print("処理完了")
+          print(f"画像補完: {added}作品 / 非表示: {removed}作品 / 保留: {pending}作品")
+          print(f"note通信合計: {request_count}/{MAX_REQUESTS}")
+          if apply and (added or removed):
+              path.write_text(json.dumps(works, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+              print("works.json を更新しました")
+          elif not apply:
+              print("テストモード: データ変更なし")
+          else:
+              print("変更なし")
           PY
 
       - name: Save changes
+        if: ${{ github.event_name == 'schedule' || inputs.apply }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           if ! git diff --quiet -- works.json; then
             git add works.json
             git commit -m "Update profile icons"
-            git push
+            timeout 90s git push
           else
             echo "No changes"
           fi
