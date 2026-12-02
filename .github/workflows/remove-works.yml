@@ -1,0 +1,127 @@
+name: Remove excluded works
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 'Actually remove excluded works'
+        type: boolean
+        default: false
+      test_url:
+        description: 'Optional article URL for dry run only'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-works
+  cancel-in-progress: false
+
+jobs:
+  remove-works:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Remove excluded works
+        env:
+          APPLY: ${{ inputs.apply }}
+          TEST_URL: ${{ inputs.test_url }}
+        run: |
+          python <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          apply = os.environ.get('APPLY', '').lower() == 'true'
+          test_url = os.environ.get('TEST_URL', '').strip()
+          if apply and test_url:
+              raise ValueError('本番実行では test_url を空欄にしてください')
+
+          pattern = re.compile(r'https://note\.com/[A-Za-z0-9_-]+/n/(n[0-9a-f]+)')
+
+          def article_id(url):
+              if not isinstance(url, str):
+                  raise ValueError('記事URLは文字列にしてください')
+              match = pattern.fullmatch(url.strip().rstrip('/'))
+              if not match:
+                  raise ValueError('記事URLの形式が不正です')
+              return match.group(1)
+
+          path = Path('works.json')
+          works = json.loads(path.read_text(encoding='utf-8'))
+          excluded_urls = json.loads(Path('excluded.json').read_text(encoding='utf-8'))
+          if not isinstance(excluded_urls, list) or not isinstance(works, list):
+              raise ValueError('JSONの形式が不正です')
+          excluded = {article_id(url) for url in excluded_urls}
+          if test_url:
+              excluded.add(article_id(test_url))
+
+          ids = set()
+          remove_ids = set()
+          for work in works:
+              if not isinstance(work, dict):
+                  raise ValueError('作品データの形式が不正です')
+              wid = work.get('id')
+              if not isinstance(wid, str) or not wid or wid in ids:
+                  raise ValueError('作品IDが不正または重複しています')
+              ids.add(wid)
+              url = work.get('url', '')
+              if url and article_id(url) in excluded:
+                  remove_ids.add(wid)
+
+          retained = []
+          detached = 0
+          for work in works:
+              if work['id'] in remove_ids:
+                  continue
+              item = dict(work)
+              if item.get('parent') in remove_ids:
+                  item['parent'] = None
+                  detached += 1
+              retained.append(item)
+
+          print(f'除外設定: {len(excluded)}作品')
+          print(f'削除対象: {len(remove_ids)}作品')
+          print(f'接続解除: {detached}作品')
+          print(f'残る作品: {len(retained)}作品')
+
+          if apply and remove_ids:
+              # 現行画面は少なくとも1つの確認済み起点を必要とする。
+              # 画面の対応が完了するまで、表示不能になる更新は拒否する。
+              if not any(not w.get('parent') and w.get('verified') is True for w in retained):
+                  raise ValueError('現在の画面では表示できない構成です。画面側の対応が必要です')
+              tmp = path.with_suffix('.json.tmp')
+              tmp.write_text(json.dumps(retained, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+              tmp.replace(path)
+              print('works.json を更新しました')
+          elif not apply:
+              print('テストモード: データ変更なし')
+          else:
+              print('削除対象なし')
+          PY
+
+      - name: Save changes
+        if: ${{ inputs.apply }}
+        timeout-minutes: 5
+        run: |
+          if git diff --quiet -- works.json; then
+            echo "No changes"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add works.json
+            git commit -m "Remove excluded works"
+            git push
+          fi
