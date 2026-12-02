@@ -9,6 +9,11 @@ on:
         description: 'Actually register new works'
         type: boolean
         default: false
+      rescue_url:
+        description: 'Approved article URL missing from RSS (optional)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -36,6 +41,7 @@ jobs:
       - name: Discover and register works
         env:
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+          RESCUE_URL: ${{ inputs.rescue_url || '' }}
         run: |
           python <<'PY'
           import json
@@ -74,6 +80,32 @@ jobs:
               excluded.add(match.group(2))
 
           print(f"除外設定: {len(excluded)}作品")
+
+          # RSSから一度取得した未登録作品だけを、次回以降も覚えておく。
+          queue_path = "pending-works.json"
+          def parse_article_url(value):
+              if not isinstance(value, str):
+                  raise ValueError("記事URLは文字列にしてください")
+              match = pattern.fullmatch(value.strip().rstrip("/"))
+              if not match:
+                  raise ValueError("記事URLの形式が不正です")
+              user, article_id = match.groups()
+              return article_id, f"https://note.com/{user}/n/{article_id}"
+
+          old_queue = []
+          if os.path.exists(queue_path):
+              with open(queue_path, encoding="utf-8") as f:
+                  old_queue = json.load(f)
+              if not isinstance(old_queue, list):
+                  raise ValueError("pending-works.json はURLの配列にしてください")
+          queued = dict(parse_article_url(url) for url in old_queue)
+          rescue = os.environ.get("RESCUE_URL", "").strip()
+          if rescue:
+              rescue_id, rescue_url = parse_article_url(rescue)
+              if rescue_id in excluded:
+                  raise ValueError("除外済みの作品は救済できません")
+              queued[rescue_id] = rescue_url
+              print(f"手動救済指定: {rescue_url}")
 
           registered = {}
 
@@ -230,6 +262,12 @@ jobs:
                   "安全のため登録処理を中止します。"
               )
 
+          # キューは登録済み・除外済みを取り除き、古い候補から処理する。
+          # RSSから消えたことだけでは未登録候補を削除しない。
+          approved = dict(queued)
+          approved.update(reversed(list(magazine.items())))
+          print(f"RSS配信外の未登録候補: {sum(k not in magazine and k not in registered and k not in excluded for k in queued)}作品")
+
           for article_id in hashtag:
               if article_id not in magazine:
                   print(f"マガジン未確認: {hashtag[article_id]}")
@@ -319,7 +357,7 @@ jobs:
 
           pending = {
               key: url
-              for key, url in reversed(list(magazine.items()))
+              for key, url in approved.items()
               if key not in registered and key not in excluded
           }
 
@@ -345,6 +383,7 @@ jobs:
           added = []
           reasons = {}
           budget_reached = False
+          attempted = set()
 
           while pending:
               progress = False
@@ -352,6 +391,7 @@ jobs:
               for article_id, url in list(pending.items()):
                   try:
                       page = read_article(url)
+                      attempted.add(article_id)
 
                       if not all([
                           page["title"],
@@ -371,7 +411,7 @@ jobs:
                           for candidate in page["candidates"]
                           if candidate not in excluded
                           and (candidate in registered
-                               or candidate in magazine
+                               or candidate in approved
                                or candidate in hashtag)
                       )
 
@@ -380,7 +420,7 @@ jobs:
                           candidate_url = (
                               registered[candidate]["url"]
                               if candidate in registered
-                              else magazine.get(candidate) or hashtag[candidate]
+                              else approved.get(candidate) or hashtag[candidate]
                           )
                           candidate_page = read_article(candidate_url)
                           if not candidate_page["body"]:
@@ -477,6 +517,19 @@ jobs:
               print(f"保留: {url}")
               print(f"理由: {reasons.get(article_id, '不明')}")
 
+          # 通信上限で未処理の候補を優先し、同じ保留作品による停滞を減らす。
+          next_pending = list(pending)
+          if budget_reached:
+              next_pending = ([key for key in pending if key not in attempted] +
+                              [key for key in pending if key in attempted])
+          next_queue = [pending[key] for key in next_pending]
+          print(f"次回へ引き継ぐ候補: {len(next_queue)}作品")
+          if apply and next_queue != old_queue:
+              with open(queue_path, "w", encoding="utf-8") as f:
+                  json.dump(next_queue, f, ensure_ascii=False, indent=2)
+                  f.write("\n")
+              print("pending-works.json を更新しました")
+
           if apply and added:
               with open(
                   "works.json", "w", encoding="utf-8"
@@ -501,12 +554,15 @@ jobs:
       - name: Save changes
         if: ${{ github.event_name == 'schedule' || inputs.apply }}
         run: |
-          if git diff --quiet -- works.json; then
+          git add works.json
+          if [ -f pending-works.json ]; then
+            git add pending-works.json
+          fi
+          if git diff --cached --quiet; then
             echo "No changes"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add works.json
-            git commit -m "Automatically register new works"
+            git commit -m "Automatically register new works and pending queue"
             git push
           fi
