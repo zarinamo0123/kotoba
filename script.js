@@ -1300,6 +1300,32 @@ const REFRESH_INTERVAL = 30_000;
 const REFRESH_IDLE = 1_200;
 let refreshBusy = false;
 let pendingWorks = null;
+// この起動中に正式に取り下げた作品は古い配信データで復活させない。
+const confirmedRemoved = new Set();
+
+function noteArticleId(url) {
+  if (typeof url !== "string") return "";
+  const match = url.trim().replace(/\/+$/, "").match(
+    /^https:\/\/note\.com\/[A-Za-z0-9_-]+\/n\/(n[0-9a-f]+)$/
+  );
+  return match ? match[1] : "";
+}
+
+async function confirmedDeletionIds(next) {
+  const nextIds = new Set(next.map(w => w.id));
+  const missing = works.filter(w => !nextIds.has(w.id));
+  if (!missing.length) return new Set();
+  // excluded.json は Service Worker のオフライン保存対象外。
+  const response = await fetch("excluded.json", { cache: "no-store" });
+  if (!response.ok) return null;
+  const data = await response.json();
+  if (!Array.isArray(data)) return null;
+  const excluded = data.map(noteArticleId);
+  if (excluded.some(id => !id)) return null;
+  const allowed = new Set(excluded);
+  if (missing.some(w => !allowed.has(noteArticleId(w.url)))) return null;
+  return new Set(missing.map(w => w.id));
+}
 let refreshTimer = null;
 let lastRefresh = 0;
 let lastInteraction = 0;
@@ -1341,16 +1367,18 @@ function applyPendingWorks() {
     }
     return;
   }
-  const next = pendingWorks;
+  const { data: next, deletions } = pendingWorks;
   pendingWorks = null;
   if (worksSignature(next) === worksSignature(works)) return;
 
-  // 一時的に古い配信データが返っても、表示済み作品は消さない。
-  // 削除を伴う管理上の変更は次回の通常起動で読み込む。
   const nextIds = new Set(next.map(w => w.id));
-  if (works.some(w => !nextIds.has(w.id))) return;
-  if (next.find(w => !w.parent && w.verified === true)?.id !==
-      works.find(w => !w.parent && w.verified === true)?.id) return;
+  if (next.some(w => confirmedRemoved.has(w.id))) return;
+  const missing = works.filter(w => !nextIds.has(w.id));
+  if (missing.some(w => !deletions.has(w.id))) return;
+  const oldRoot = works.find(w => !w.parent && w.verified === true)?.id;
+  const newRoot = next.find(w => !w.parent && w.verified === true)?.id;
+  const rootChanged = oldRoot !== newRoot;
+  if (rootChanged && !deletions.has(oldRoot)) return;
 
   const previous = works;
   const oldPositions = new Map(positions);
@@ -1370,7 +1398,10 @@ function applyPendingWorks() {
   try {
     works = next;
     buildMaps();
-    layout(oldPositions);
+    layout(rootChanged ? new Map() : oldPositions);
+    for (const id of collapsed) {
+      if (!nextIds.has(id)) collapsed.delete(id);
+    }
     if (!positions.size) throw new Error("新着の配置に失敗");
     buildAuthorGraph(oldAuthorPoints);
     if (selectedAuthor && !works.some(w => w.author === selectedAuthor)) {
@@ -1392,6 +1423,8 @@ function applyPendingWorks() {
     render();
     document.getElementById("authors").scrollTop = scroll;
     updateTransform();
+    if (rootChanged) fitTree();
+    missing.forEach(w => confirmedRemoved.add(w.id));
   } catch (error) {
     // 新着の処理に失敗しても直前の表示に戻す。
     works = previous; positions = oldPositions;
@@ -1419,7 +1452,11 @@ async function checkWorksRefresh(force = false) {
     const next = await response.json();
     if (!validWorks(next)) return;
     if (worksSignature(next) !== worksSignature(works)) {
-      pendingWorks = next;
+      // 除外リストで確認できる削除だけ許す。古いデータは適用しない。
+      if (next.some(w => confirmedRemoved.has(w.id))) return;
+      const deletions = await confirmedDeletionIds(next);
+      if (deletions === null) return;
+      pendingWorks = { data: next, deletions };
       scheduleWorksApply();
     } else {
       pendingWorks = null;
