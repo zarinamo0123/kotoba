@@ -209,9 +209,9 @@ jobs:
               return found
 
           hashtag_url = (
-              "https://note.com/hashtag/"
+              "https://note.com/tag/"
               + quote("ことば乗っ取りゲーム")
-              + "?f=new"
+              + "?mode=new"
           )
 
           magazine_url = "https://note.com/zarinamo/m/m546e739befa5"
