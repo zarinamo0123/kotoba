@@ -35,6 +35,7 @@ jobs:
         run: pip install requests protego==0.6.2
 
       - name: Update profile icons
+        id: icons
         env:
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
         run: |
@@ -43,6 +44,7 @@ jobs:
           import os
           import re
           import time
+          import sys
           import requests
           import xml.etree.ElementTree as ET
           from pathlib import Path
@@ -64,13 +66,40 @@ jobs:
               match = profile_pattern.fullmatch(url.strip().rstrip("/"))
               return match.group(1) if match else ""
 
-          # 画像の掲載を希望しない作者のプロフィールURL。未作成時は空とする。
-          excluded_path = Path("excluded-icons.json")
-          excluded_urls = json.loads(excluded_path.read_text(encoding="utf-8")) if excluded_path.exists() else []
-          if not isinstance(excluded_urls, list) or any(not profile_key(u) for u in excluded_urls):
-              raise ValueError("excluded-icons.json はnoteプロフィールURLの配列にしてください")
-          excluded = {profile_key(u) for u in excluded_urls}
-          print(f"画像掲載対象外: {len(excluded)}作者")
+          # 許可リストは必須。非掲載指定を優先する。
+          def read_profiles(filename):
+              urls = json.loads(Path(filename).read_text(encoding="utf-8"))
+              if not isinstance(urls, list) or any(not profile_key(u) for u in urls):
+                  raise ValueError(f"{filename} はnoteプロフィールURLの配列にしてください")
+              return {profile_key(u) for u in urls}
+
+          approved = read_profiles("approved-icons.json")
+          excluded = read_profiles("excluded-icons.json")
+          allowed = approved - excluded
+          print(f"画像掲載許可: {len(approved)}作者 / 非掲載指定: {len(excluded)}作者 / 有効な許可: {len(allowed)}作者")
+
+          def eligible(work):
+              key = profile_key(work.get("profile"))
+              article = article_pattern.fullmatch(str(work.get("url", "")).rstrip("/"))
+              return bool(key in allowed and article and article.group(1) == key)
+
+          # 許可のない画像を先に除去。noteへの通信失敗時にも保存できる。
+          removed = 0
+          for work in works:
+              if not eligible(work) and work.get("icon"):
+                  work["icon"] = ""
+                  removed += 1
+                  print(f"画像非表示候補: {work.get('author', '')} / {work.get('title', '')}")
+          print(f"画像非表示候補: {removed}作品")
+          if apply and removed:
+              path.write_text(json.dumps(works, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+              print("許可のない画像を works.json から除去しました")
+
+          if not any(eligible(w) and not w.get("icon") for w in works):
+              print(f"画像補完: 0作品 / 非表示: {removed}作品 / 保留: 0作品")
+              print("note通信合計: 0/2")
+              print("テストモード: データ変更なし" if not apply else "画像補完不要")
+              sys.exit(0)
 
           magazine_url = "https://note.com/zarinamo/m/m546e739befa5"
           magazine_rss_url = magazine_url + "/rss"
@@ -184,7 +213,7 @@ jobs:
           existing_icons = {}
           for work in works:
               key = profile_key(work.get("profile"))
-              if not key or key in excluded:
+              if not eligible(work):
                   continue
               article = article_pattern.fullmatch(str(work.get("url", "")).rstrip("/"))
               if not article or article.group(1) != key:
@@ -196,16 +225,10 @@ jobs:
               if old:
                   existing_icons.setdefault(key, {})[urlsplit(old).path] = old
 
-          added = removed = pending = 0
+          added = pending = 0
           for work in works:
               key = profile_key(work.get("profile"))
-              if not key:
-                  continue
-              if key in excluded:
-                  if work.get("icon"):
-                      work["icon"] = ""
-                      removed += 1
-                      print(f"画像非表示: {work.get('author', key)}")
+              if not eligible(work):
                   continue
               if work.get("icon"):
                   continue
@@ -234,7 +257,8 @@ jobs:
           PY
 
       - name: Save changes
-        if: ${{ github.event_name == 'schedule' || inputs.apply }}
+        # 通信失敗でも、先に安全に除去した画像だけは保存する。
+        if: ${{ !cancelled() && (steps.icons.outcome == 'success' || steps.icons.outcome == 'failure') && (github.event_name == 'schedule' || inputs.apply) }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
