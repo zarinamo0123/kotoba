@@ -81,6 +81,41 @@ jobs:
 
           print(f"除外設定: {len(excluded)}作品")
 
+          # 画像掲載は明示的な許可がある作者だけ。非掲載指定を優先する。
+          profile_pattern = re.compile(r"https://note\.com/([A-Za-z0-9_-]+)")
+
+          def profile_key(url):
+              if not isinstance(url, str):
+                  return ""
+              match = profile_pattern.fullmatch(url.strip().rstrip("/"))
+              return match.group(1) if match else ""
+
+          def read_icon_profiles(filename):
+              with open(filename, encoding="utf-8") as f:
+                  urls = json.load(f)
+              if not isinstance(urls, list) or any(not profile_key(u) for u in urls):
+                  raise ValueError(f"{filename} はnoteプロフィールURLの配列にしてください")
+              return {profile_key(u) for u in urls}
+
+          icon_approved = read_icon_profiles("approved-icons.json")
+          icon_excluded = read_icon_profiles("excluded-icons.json")
+          icon_allowed = icon_approved - icon_excluded
+          print(f"画像掲載許可: {len(icon_approved)}作者 / 非掲載指定: {len(icon_excluded)}作者 / 有効な許可: {len(icon_allowed)}作者")
+
+          def inherited_icon(profile, article_url):
+              key = profile_key(profile)
+              article = pattern.fullmatch(article_url.strip().rstrip("/"))
+              if not key or key not in icon_allowed or not article or article.group(1) != key:
+                  return ""
+              for work in works:
+                  old_url = work.get("url", "")
+                  old_article = pattern.fullmatch(old_url.strip().rstrip("/")) if isinstance(old_url, str) else None
+                  icon = work.get("icon")
+                  if (profile_key(work.get("profile")) == key and old_article
+                          and old_article.group(1) == key and isinstance(icon, str) and icon.strip()):
+                      return icon
+              return ""
+
           # RSSから一度取得した未登録作品だけを、次回以降も覚えておく。
           queue_path = "pending-works.json"
           def parse_article_url(value):
@@ -458,15 +493,7 @@ jobs:
                           reasons[article_id] = "ID重複"
                           continue
 
-                      icon = next(
-                          (
-                              w["icon"]
-                              for w in works
-                              if w.get("profile") == page["profile"]
-                              and w.get("icon")
-                          ),
-                          ""
-                      )
+                      icon = inherited_icon(page["profile"], url)
 
                       new_work = {
                           "id": article_id,
