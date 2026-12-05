@@ -47,11 +47,10 @@ jobs:
           import json
           import re
           import time
-          import unicodedata
           import os
           import requests
           import xml.etree.ElementTree as ET
-          from bs4 import BeautifulSoup
+          from bs4 import BeautifulSoup, NavigableString, CData, Tag
           from urllib.parse import quote, urljoin, urlsplit
           from protego import Protego
 
@@ -314,6 +313,32 @@ jobs:
                   tag = soup.find("meta", attrs={"name": key})
               return tag.get("content", "") if tag else ""
 
+          # インライン装飾の境目に空白を挿入しない。
+          # 実際の空白・改行は維持し、段落や除外要素の境目は連結しない。
+          BODY_BOUNDARIES = {
+              "address", "article", "aside", "br", "caption", "dd", "details",
+              "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure",
+              "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+              "hr", "li", "main", "nav", "ol", "p", "pre", "section", "summary",
+              "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "img",
+          }
+          BODY_EXCLUDED = {"blockquote", "script", "style", "iframe", "figcaption"}
+
+
+          def extract_body_text(body):
+              def walk(node):
+                  if type(node) in (NavigableString, CData):
+                      return str(node)
+                  if not isinstance(node, Tag):
+                      return ""
+                  if node.name in BODY_EXCLUDED:
+                      return "\n"
+                  text = "".join(walk(child) for child in node.children)
+                  if node.name in BODY_BOUNDARIES:
+                      return "\n" + text + "\n"
+                  return text
+              return "".join(walk(child) for child in body.children).strip()
+
           cache = {}
 
           def read_article(url):
@@ -353,7 +378,6 @@ jobs:
 
               candidates = set()
               body_text = ""
-              diagnostic_text = {}
 
               if body:
                   for link in body.find_all("a", href=True):
@@ -366,27 +390,13 @@ jobs:
                           if target_id != match.group(2):
                               candidates.add(target_id)
 
-                  for element in body.select(
-                      "blockquote, script, style, "
-                      "iframe, figcaption"
-                  ):
-                      element.decompose()
-
-                  body_text = body.get_text(" ", strip=True)
-                  # テスト時のみ、HTMLの文字列連結方法の違いを診断する。
-                  # この結果は登録判定には使わず、本文もログに出さない。
-                  if not apply:
-                      diagnostic_text = {
-                          "raw_join": body.get_text("", strip=False),
-                          "stripped_join": body.get_text("", strip=True),
-                      }
+                  body_text = extract_body_text(body)
 
               result = {
                   "title": title,
                   "author": author,
                   "profile": profile,
                   "body": body_text,
-                  "diagnostic_text": diagnostic_text,
                   "candidates": candidates
               }
 
@@ -448,10 +458,6 @@ jobs:
                           continue
 
                       match_title = title_for_matching(page["title"])
-                      if not apply:
-                          print(f"診断対象: {url}")
-                          print(f"タイトル（取得値）: {page['title']!r}")
-                          print(f"タイトル（照合値）: {match_title!r}")
                       if match_title != page["title"]:
                           print(f"照合用タイトル: {match_title}")
 
@@ -477,21 +483,7 @@ jobs:
                           matched = bool(match_title) and match_title in candidate_page["body"]
                           print(f"照合: {candidate_page['title']} / 一致: {matched}")
                           if not apply:
-                              print(f"診断: 候補URL={candidate_url}")
-                              print(f"診断: 抽出本文文字数={len(candidate_page['body'])}")
-                              if not matched:
-                                  diagnostic = candidate_page["diagnostic_text"]
-                                  raw = diagnostic.get("raw_join", "")
-                                  stripped = diagnostic.get("stripped_join", "")
-                                  needle = re.sub(r"\s+", "", match_title)
-                                  compact = re.sub(r"\s+", "", candidate_page["body"])
-                                  nfc_title = unicodedata.normalize("NFC", match_title)
-                                  nfc_body = unicodedata.normalize("NFC", candidate_page["body"])
-                                  print(f"診断: HTML文字列の直接連結で一致={bool(match_title) and match_title in raw}")
-                                  print(f"診断: HTML文字列の前後空白除去・連結で一致={bool(match_title) and match_title in stripped}")
-                                  print(f"診断: 空白を除いた場合のみ一致={bool(needle) and needle in compact}")
-                                  print(f"診断: Unicode NFCで一致={bool(nfc_title) and nfc_title in nfc_body}")
-                                  print("診断: 上記は比較用であり、登録条件は変更しません")
+                              print(f"照合対象URL: {candidate_url}")
                           if matched:
                               matches.append(candidate)
 
