@@ -14,6 +14,11 @@ on:
         type: string
         required: false
         default: ''
+      check_author_url:
+        description: 'Test author name for a registered article URL (no changes)'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -42,6 +47,7 @@ jobs:
         env:
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
           RESCUE_URL: ${{ inputs.rescue_url || '' }}
+          CHECK_AUTHOR_URL: ${{ inputs.check_author_url || '' }}
         run: |
           python <<'PY'
           import json
@@ -55,6 +61,9 @@ jobs:
           from protego import Protego
 
           apply = os.environ.get("APPLY") == "true"
+          author_check = os.environ.get("CHECK_AUTHOR_URL", "").strip()
+          if author_check and (apply or os.environ.get("RESCUE_URL", "").strip()):
+              raise ValueError("作者名テストでは apply と rescue_url を指定しないでください")
 
           with open("works.json", encoding="utf-8") as f:
               works = json.load(f)
@@ -339,6 +348,33 @@ jobs:
                   return text
               return "".join(walk(child) for child in body.children).strip()
 
+          def article_title_author(soup):
+              og_title = meta(soup, "og:title").strip()
+              author = meta(soup, "author").strip()
+              h1 = soup.find("h1")
+              title = h1.get_text(strip=True) if h1 else ""
+
+              # 記事タイトルの直後の区切りだけを取り除く。
+              # 作者名の中にある「｜」「|」や空白はそのまま残す。
+              if title and not author:
+                  boundary = re.fullmatch(
+                      re.escape(title) + r"\s*[｜|]\s*(.+)", og_title, re.S
+                  )
+                  if boundary:
+                      author = boundary.group(1).strip()
+
+              # h1 がない場合、明示的な作者名と一致する末尾だけ除く。
+              # 境界が不明な場合は推測せず、記事情報不足として保留する。
+              if not title and author:
+                  boundary = re.fullmatch(
+                      r"(.+?)\s*[｜|]\s*" + re.escape(author), og_title, re.S
+                  )
+                  if boundary:
+                      title = boundary.group(1).strip()
+                  elif "｜" not in og_title and "|" not in og_title:
+                      title = og_title
+              return title, author
+
           cache = {}
 
           def read_article(url):
@@ -351,18 +387,7 @@ jobs:
                   response.text, "html.parser"
               )
 
-              title = meta(soup, "og:title")
-              author = meta(soup, "author")
-
-              if not author and "｜" in title:
-                  author = title.rsplit("｜", 1)[1].strip()
-
-              h1 = soup.find("h1")
-
-              if h1:
-                  title = h1.get_text(strip=True)
-              elif "｜" in title:
-                  title = title.rsplit("｜", 1)[0].strip()
+              title, author = article_title_author(soup)
 
               match = pattern.search(url)
               profile = f"https://note.com/{match.group(1)}"
@@ -402,6 +427,23 @@ jobs:
 
               cache[url] = result
               return result
+
+          # 手動テスト専用。登録済み・除外されていない記事だけを確認する。
+          # 通常の取得制限・robots.txt・キャッシュを使用し、データは保存しない。
+          if author_check:
+              check_id, check_url = parse_article_url(author_check)
+              if (check_id not in registered or check_id in excluded
+                      or registered[check_id]["url"].rstrip("/") != check_url):
+                  raise ValueError("作者名テストには登録済みの掲載対象記事URLを指定してください")
+              page = read_article(check_url)
+              print(f"作者名テスト: {check_url}")
+              print(f"記事タイトル: {page['title']!r}")
+              print(f"取得した作者名: {page['author']!r}")
+              print(f"登録済み作者名: {registered[check_id]['author']!r}")
+              print(f"作者名一致: {bool(page['author']) and page['author'] == registered[check_id]['author']}")
+              print(f"note通信合計: {request_count}/{MAX_REQUESTS}")
+              print("テストモード: データ変更なし")
+              raise SystemExit(0)
 
           for article_id, url in magazine.items():
               if article_id in excluded:
