@@ -88,6 +88,54 @@ function ancestors(id) {
 }
 
 function layout(pinned = new Map()) {
+  const roots = works.filter(w => !w.parent && w.verified === true);
+  if (roots.length <= 1) {
+    layoutSingleTree(pinned);
+    return;
+  }
+
+  const allWorks = works;
+  const groups = roots.map(root => ({ root, ids: descendants(root.id) }));
+  const claimed = new Set(groups.flatMap(g => [...g.ids]));
+  const combined = new Map();
+  const occupied = [];
+  const gapX = CARD_WIDTH + GAP;
+  const gapY = CARD_HEIGHT + GAP + 32;
+  const free = (x, y) => occupied.every(p =>
+    Math.abs(p.x - x) >= gapX || Math.abs(p.y - y) >= gapY);
+  try {
+    for (let i = 0; i < groups.length; i++) {
+      const { root, ids } = groups[i];
+      works = allWorks.filter(w => ids.has(w.id) || (i === 0 && !claimed.has(w.id)));
+      const anchor = pinned.get(root.id);
+      const localPins = new Map();
+      for (const w of works) {
+        const p = pinned.get(w.id);
+        if (p && (i === 0 || anchor)) localPins.set(w.id, {
+          ...p, x: p.x - (i === 0 ? 0 : anchor.x), y: p.y - (i === 0 ? 0 : anchor.y)
+        });
+      }
+      layoutSingleTree(localPins);
+      const local = [...positions.entries()];
+      let x = i === 0 ? 0 : (anchor?.x ?? 0);
+      let y = i === 0 ? 0 : (anchor?.y ?? 0);
+      if (i > 0 && (!anchor || !local.every(([,p]) => free(p.x+x,p.y+y)))) {
+        x = Math.max(...occupied.map(p => p.x)) - Math.min(...local.map(([,p]) => p.x)) + gapX + 100;
+        y = 0;
+      }
+      for (const [id,p] of local) {
+        const point = { ...p, x:p.x+x, y:p.y+y };
+        combined.set(id, point);
+        occupied.push(point);
+      }
+    }
+  } finally {
+    works = allWorks;
+  }
+  positions = combined;
+}
+
+function layoutSingleTree(pinned = new Map()) {
   positions.clear();
 
   const root = works.find(
