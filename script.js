@@ -1,3 +1,6 @@
+
+
+
 let works = [];
 let positions = new Map();
 
@@ -219,6 +222,30 @@ function layoutSingleTree(pinned = new Map()) {
   calculateCompactLayout(levels, root.id, pinned);
 }
 
+// 描画と配置判定で同じ曲線を使用する。
+function workCurve(a, b) {
+  const dx = b.x-a.x, dy = b.y-a.y;
+  const h = Math.abs(dx) >= Math.abs(dy);
+  return [a, h ? {x:a.x+dx/2,y:a.y} : {x:a.x,y:a.y+dy/2},
+    h ? {x:b.x-dx/2,y:b.y} : {x:b.x,y:b.y-dy/2}, b];
+}
+function curveSamples(a,b) {
+  const [p,q,r,s] = workCurve(a,b);
+  const n = Math.max(12, Math.ceil(Math.hypot(b.x-a.x,b.y-a.y)/20));
+  return Array.from({length:n+1}, (_,i) => {
+    const t=i/n,u=1-t;
+    return {x:u*u*u*p.x+3*u*u*t*q.x+3*u*t*t*r.x+t*t*t*s.x,
+            y:u*u*u*p.y+3*u*u*t*q.y+3*u*t*t*r.y+t*t*t*s.y};
+  });
+}
+function curveHitsCard(samples, p) {
+  return samples.some(q => Math.abs(q.x-p.x)<CARD_WIDTH/2+12 &&
+    q.y>p.y-CARD_HEIGHT/2-12 && q.y<p.y+CARD_HEIGHT/2+34);
+}
+function curvesNear(a,b) {
+  return a.some(p => b.some(q => Math.hypot(p.x-q.x,p.y-q.y)<18));
+}
+
 function calculateCompactLayout(levels, rootId, pinned = new Map()) {
   const occupied = new Map();
 
@@ -275,15 +302,17 @@ function calculateCompactLayout(levels, rootId, pinned = new Map()) {
   reserve(0, 0);
 
   // 自動更新では既存カードを固定して、新着だけを配置する。
+  const placed = new Set([rootId]);
   const fixed = new Set([rootId]);
   pinned.forEach((old, id) => {
-    if (id === rootId || !workMap.has(id)) return;
+    if (id === rootId || !works.some(w => w.id === id)) return;
     if (!Number.isFinite(old.x) || !Number.isFinite(old.y)) return;
     if (!isFree(old.x, old.y)) return;
     const current = positions.get(id);
     positions.set(id, { ...(current || old), x: old.x, y: old.y });
     reserve(old.x, old.y);
     fixed.add(id);
+    placed.add(id);
   });
 
   const sortedLevels = [...levels.entries()]
@@ -312,6 +341,28 @@ function calculateCompactLayout(levels, rootId, pinned = new Map()) {
         parent.y
       );
 
+      // 既に配置されたカードと実際の親子の曲線を確認する。
+      const existingCards = [...placed].map(id => ({id,p:positions.get(id)}));
+      const existingEdges = existingCards.flatMap(({id,p}) => {
+        const parentId = workMap.get(id)?.parent;
+        return placed.has(parentId) ? [{id,parentId,samples:curveSamples(positions.get(parentId),p)}] : [];
+      });
+      function conflictCost(x,y) {
+        const point = {x,y};
+        const samples = curveSamples(parent,point);
+        let cost = 0;
+        for (const card of existingCards) {
+          if (card.id !== work.parent && curveHitsCard(samples,card.p)) cost += 1600;
+        }
+        for (const edge of existingEdges) {
+          if (curveHitsCard(edge.samples,point)) cost += 1600;
+          // 同じ端点の周辺は自然な枝分かれなので判定対象外。
+          const shared = edge.id === work.parent || edge.parentId === work.parent;
+          const away = q => !shared || Math.hypot(q.x-parent.x,q.y-parent.y)>145;
+          if (curvesNear(samples.filter(away),edge.samples.filter(away))) cost += 700;
+        }
+        return cost;
+      }
       let best = null;
       let bestScore = Infinity;
 
@@ -349,10 +400,9 @@ function calculateCompactLayout(levels, rootId, pinned = new Map()) {
             )
           );
 
-          const score =
-            radius +
-            globalRadius * 0.15 +
-            angleDifference * 90;
+          const baseScore = radius + globalRadius * 0.15 + angleDifference * 90;
+          if (baseScore >= bestScore) continue;
+          const score = baseScore + conflictCost(x,y);
 
           if (score < bestScore) {
             bestScore = score;
@@ -393,6 +443,7 @@ function calculateCompactLayout(levels, rootId, pinned = new Map()) {
       p.y = best.y;
 
       reserve(p.x, p.y);
+      placed.add(id);
     });
   });
 
@@ -613,10 +664,7 @@ function render() {
       active.has(w.id) &&
       active.has(w.parent);
 
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const horizontal = Math.abs(dx) >= Math.abs(dy);
-    const c1 = horizontal ? {x:a.x+dx*0.5,y:a.y} : {x:a.x,y:a.y+dy*0.5};
-    const c2 = horizontal ? {x:b.x-dx*0.5,y:b.y} : {x:b.x,y:b.y-dy*0.5};
+    const [, c1, c2] = workCurve(a,b);
     group.appendChild(svgElement("path", {
       d: `M ${a.x} ${a.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${b.x} ${b.y}`,
       fill: "none",
@@ -1874,3 +1922,7 @@ function createAuthorViewControls(){
 
 
 document.addEventListener("DOMContentLoaded", init);
+
+
+
+
