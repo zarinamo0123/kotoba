@@ -388,5 +388,15 @@
     "icon": "",
     "parent": "ncc30d483f99a",
     "verified": true
+  },
+  {
+    "id": "n50c2305d5de6",
+    "title": "即バレ",
+    "author": "ハル",
+    "url": "https://note.com/trueawareness/n/n50c2305d5de6",
+    "profile": "https://note.com/trueawareness",
+    "icon": "https://assets.st-note.com/production/uploads/images/331152606/profile_f908a0bb9f6e0f911bd980f34923eab9.png?fit=bounds&format=jpeg&quality=85&width=330",
+    "parent": "n62c7894c9688",
+    "verified": true
   }
 ]
