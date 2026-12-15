@@ -385,7 +385,7 @@
     "author": "コーサク@フォロバ109対0",
     "url": "https://note.com/moral_mango9195/n/n17deaf6e0569",
     "profile": "https://note.com/moral_mango9195",
-    "icon": "",
+    "icon": "https://assets.st-note.com/production/uploads/images/293628793/profile_4cf05a99bb1b8ad884c1107bca692646.png?fit=bounds&format=jpeg&quality=85&width=330",
     "parent": "ncc30d483f99a",
     "verified": true
   },
@@ -445,7 +445,7 @@
     "author": "嗜まないワイン",
     "url": "https://note.com/zerowine/n/n26ae3cb426f7",
     "profile": "https://note.com/zerowine",
-    "icon": "",
+    "icon": "https://assets.st-note.com/production/uploads/images/295369345/profile_d98a6a85181b22c548855e8daf3ad250.png?fit=bounds&format=jpeg&quality=85&width=330",
     "parent": "nc3b887d7b01c",
     "verified": true
   },
@@ -458,8 +458,7 @@
     "icon": "https://assets.st-note.com/production/uploads/images/288080021/profile_6148394f2abfcdb63397187da1280630.png?fit=bounds&format=jpeg&quality=85&width=330",
     "parent": "n24a1bb7deddb",
     "verified": true
-  }
-,
+  },
   {
     "id": "naa3656c9d4b4",
     "title": "（仮）おふくろの味 | ことば乗っ取りゲーム",
@@ -469,4 +468,5 @@
     "icon": "https://assets.st-note.com/production/uploads/images/198732406/profile_f7741e2bc0aef1b83a2f6df4fe52bbca.jpg?fit=bounds&format=jpeg&quality=85&width=330",
     "parent": "n67a10a8a0c67",
     "verified": true
-  }]
+  }
+]
